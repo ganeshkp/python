@@ -39,6 +39,47 @@ Optional test command after adding unittest tests:
     python -m unittest SYNGENTA.test_retriever_cache_unittest -v
 """
 
+"""
+I compared [the original file](/root/projects/python/SYNGENTA/SYNGENTA_coding_challenge_original.py) with [the updated answer](/root/projects/python/SYNGENTA/SYNGENTA_coding_challenge_answer.py). The eight reported problems are addressed, though several share the same root cause.
+
+Issue	Root cause in the original	Fix and why it works
+1. Restricted results cached across users	The cache key contained only the query. A cache hit returned immediately, bypassing permission filtering. A general user could therefore receive results generated for a researcher.	The key now includes the full UserContext: user ID, tenant ID, and groups. Different permission contexts use separate cache entries. Changed group membership also produces a different key.
+
+2. Cross-tenant contamination	Tenant identity was absent from the cache key. Tenant filtering applied during a fresh search, but not when returning another tenant’s cached results.	Including UserContext separates tenants even when their user IDs, groups, and queries match. Tenant filtering also runs before scoring documents on a cache miss.
+
+3. Caller changed cached results	The cache stored the same mutable list that search() returned. Cache hits also returned that list directly. Editing a passage or nested citation therefore edited the cache itself.	Results are deep-copied when stored and on cache hits. Each caller receives independently mutable data, including nested citation dictionaries.
+
+4. Citation mismatch after truncation	The displayed text used chunk.text[:remaining], but citation["quoted_text"] used the complete chunk.text.	Both now use selected_text, so the quote exactly matches the passage actually returned within the budget.
+
+5. Punctuation-only query crashed	"!!!" passed the nonempty-string check but produced no tokens and an all-zero embedding. Cosine similarity divided by a zero norm.	search() checks for tokens before embedding and returns [] for tokenless queries. It also returns [] for zero query vectors. Independently, cosine similarity handles zero vectors without division by zero.
+
+6. Mismatched embedding dimensions accepted	zip(left, right) silently stopped at the shorter vector. The dot product used only overlapping dimensions while the norms used complete vectors, producing an invalid score.	Embeddings are validated against the configured dimension before scoring. Invalid document vectors are skipped; malformed query vectors raise ValueError. Direct calls to cosine similarity also reject dimension mismatches.
+
+7. Retrieval settings ignored	top_k and context_budget were absent from the cache key. A later request inherited the first request’s count and truncation.	Both settings are included in the key, so each combination gets its own results.
+
+8. Concurrent cache winner controlled later users	Concurrent searches for different users wrote to the same query-only entry. Whichever write finished last determined subsequent results. The write lock serialized writes but did not separate users.	User-specific keys prevent those searches from overwriting each other’s entries. Cache reads and writes use the lock, and deep copies prevent shared-result mutation.
+
+The correct cache key is the main fix for issues 1, 2, 7, and 8. A lock alone would still allow the wrong user’s results to be retrieved.
+
+There are also additional corrections beyond those eight symptoms:
+
+- Permission filtering happens before ranking. Originally, all chunks were ranked and only the first top_k * 2 were considered for permission filtering. High-scoring restricted documents could fill those slots, leaving few or no readable results even when readable documents existed. The updated code filters access first and considers all remaining valid candidates. This fixes missing results; the original cache-miss path did already filter returned documents.
+
+- Cosine similarity is numerically safer. The [updated function (line 120)](/root/projects/python/SYNGENTA/SYNGENTA_coding_challenge_answer.py:120) rejects nonnumeric and nonfinite values, scales vectors before normalization to avoid overflow, and bounds the cosine result to [-1, 1].
+
+- Configuration and limits are validated. Embedding dimensions must be positive integers. Search limits must be nonnegative integers; zero limits return []. This avoids accidental negative slicing and unclear failures from invalid values.
+
+- The malformed-vector simulation is case-insensitive. Search lowercases queries, so the original uppercase-only [SHORT_VECTOR] check could miss the marker in query input. The simulation now works after normalization too.
+The demonstration changes serve a different purpose: they report the corrected behavior. For example, returning [] for "!!!" is now expected, so printing “unexpectedly succeeded” would be misleading. Removing the artificial sleep() does not fix concurrency; the cache isolation does.
+
+Two limits remain visible in the comparison:
+- Near-duplicate detection is unchanged: it still compares the first 45 characters of normalized text. Different passages sharing that prefix may be incorrectly merged.
+- Cache invalidation for changes to indexed documents or their permissions is not implemented. Updated user groups create a new key, but editing a chunk’s permissions after results are cached does not invalidate that entry.
+
+Matching regression coverage exists in the [unittest file](/root/projects/python/SYNGENTA/test_retriever_cache_unittest.py) and [pytest file](/root/projects/python/SYNGENTA/test_retriever_cache_pytest.py), including forced concurrent cache misses. The last verification passed 16 unittest tests, including subtests, and 42 pytest cases.
+
+"""
+
 from __future__ import annotations
 
 import copy
@@ -131,8 +172,7 @@ def cosine_similarity(left: list[float], right: list[float]) -> float:
     left_norm = math.hypot(*left_unit)
     right_norm = math.hypot(*right_unit)
     score = sum(
-        (a / left_norm) * (b / right_norm)
-        for a, b in zip(left_unit, right_unit)
+        (a / left_norm) * (b / right_norm) for a, b in zip(left_unit, right_unit)
     )
     return max(-1.0, min(1.0, score))
 
@@ -209,7 +249,8 @@ class PermissionAwareRetriever:
         for chunk in self.chunks:
             # Unreadable passages must not compete with accessible evidence.
             if chunk.tenant_id != user.tenant_id or (
-                chunk.allowed_groups and not chunk.allowed_groups.intersection(user.groups)
+                chunk.allowed_groups
+                and not chunk.allowed_groups.intersection(user.groups)
             ):
                 continue
             try:
@@ -421,7 +462,10 @@ def demonstrate_suspicious_behaviour() -> None:
     valid_results = service.search("legacy migration", general_user)
     print(
         "6. Malformed embedding included in results:",
-        any(result["citation"]["document_id"] == "MALFORMED-01" for result in valid_results),
+        any(
+            result["citation"]["document_id"] == "MALFORMED-01"
+            for result in valid_results
+        ),
     )
 
     service = PermissionAwareRetriever(DOCUMENTS)

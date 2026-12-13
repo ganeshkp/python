@@ -141,7 +141,7 @@ class PermissionAwareRetriever:
             for document in documents
             for chunk in split_document(document, self.embedder)
         ]
-        self._cache: dict[str, list[dict[str, object]]] = {}
+        self._cache: dict[tuple[str, UserContext], list[dict[str, object]]] = {}
         self._cache_lock = threading.Lock()
 
     def search(
@@ -156,8 +156,9 @@ class PermissionAwareRetriever:
         if not normalised_query:
             return []
 
-        # Repeated queries should be cheap.
-        cached = self._cache.get(normalised_query)
+        # Scope cached results to the user, tenant, and current permission groups.
+        cache_key = (normalised_query, user)
+        cached = self._cache.get(cache_key)
         if cached is not None:
             return cached
 
@@ -222,7 +223,7 @@ class PermissionAwareRetriever:
         # Simulate expensive result construction and make concurrent cache misses visible.
         time.sleep(0.001)
         with self._cache_lock:
-            self._cache[normalised_query] = results
+            self._cache[cache_key] = results
         return results
 
 

@@ -6,14 +6,13 @@ from unittest.mock import patch
 
 import pytest
 
-from SYNGENTA.SYNGENTA_coding_challenge_answer import (
+from SYNGENTA.interview_practice.RAG.SYNGENTA_coding_challenge_answer import (
     DOCUMENTS,
     Document,
     PermissionAwareRetriever,
     UserContext,
     cosine_similarity,
 )
-
 
 QUERY = "ZX-41 formulation ratios"
 
@@ -45,9 +44,7 @@ def test_restricted_results_are_not_shared_between_users(
 ):
     """Keep restricted results private in both search orders and on cache hits."""
     users = (
-        (researcher, general_user)
-        if researcher_first
-        else (general_user, researcher)
+        (researcher, general_user) if researcher_first else (general_user, researcher)
     )
     results = {user.user_id: service.search(QUERY, user) for user in users}
     researcher_results = results[researcher.user_id]
@@ -123,7 +120,10 @@ def test_caller_mutations_do_not_change_cached_results(
 @pytest.mark.parametrize("first_tenant", ["crop-science", "seeds"])
 def test_cache_isolated_between_tenants(service, first_tenant):
     """Keep tenant data separate even when user IDs and groups are identical."""
-    tenants = [first_tenant, "seeds" if first_tenant == "crop-science" else "crop-science"]
+    tenants = [
+        first_tenant,
+        "seeds" if first_tenant == "crop-science" else "crop-science",
+    ]
     for tenant in tenants * 2:
         user = UserContext("shared-id", tenant, frozenset())
         results = service.search("confidential greenhouse irrigation", user)
@@ -137,35 +137,50 @@ def test_cache_isolated_between_tenants(service, first_tenant):
 @pytest.mark.parametrize("budget", [1, 75, 200])
 def test_citations_match_truncated_passages(service, general_user, budget):
     """Keep quotes identical to displayed passages and obey the total text budget."""
-    results = service.search("sensor calibration evidence", general_user, context_budget=budget)
+    results = service.search(
+        "sensor calibration evidence", general_user, context_budget=budget
+    )
     assert results
     assert sum(len(result["text"]) for result in results) == budget
     originals = {chunk.chunk_id: chunk.text for chunk in service.chunks}
     for result in results:
         assert result["text"] == result["citation"]["quoted_text"]
         assert originals[result["citation"]["chunk_id"]].startswith(result["text"])
-    assert service.search("sensor calibration evidence", general_user, context_budget=budget) == results
+    assert (
+        service.search(
+            "sensor calibration evidence", general_user, context_budget=budget
+        )
+        == results
+    )
 
 
 @pytest.mark.parametrize("query", ["", "  \t\n", "!!!", " ... ?! "])
 def test_empty_queries_return_no_results(service, general_user, query):
     """Return an empty list for tokenless queries without invoking the embedder."""
-    with patch.object(service.embedder, "embed", side_effect=AssertionError("unexpected embedding")):
+    with patch.object(
+        service.embedder, "embed", side_effect=AssertionError("unexpected embedding")
+    ):
         assert service.search(query, general_user) == []
 
 
-@pytest.mark.parametrize("vector", [[1.0, 0.5], [float("nan")] * 12, [float("inf")] * 12, [0.0] * 12])
+@pytest.mark.parametrize(
+    "vector", [[1.0, 0.5], [float("nan")] * 12, [float("inf")] * 12, [0.0] * 12]
+)
 def test_bad_document_vectors_are_excluded(service, general_user, vector):
     """Skip invalid or zero document vectors while still returning valid evidence."""
     service.chunks[0].embedding = vector
     results = service.search("greenhouse irrigation", general_user)
     assert results
-    assert service.chunks[0].chunk_id not in {r["citation"]["chunk_id"] for r in results}
+    assert service.chunks[0].chunk_id not in {
+        r["citation"]["chunk_id"] for r in results
+    }
     assert "MALFORMED-01" not in document_ids(results)
     assert all(math.isfinite(result["score"]) for result in results)
 
 
-@pytest.mark.parametrize("vector", [[1.0, 0.5], [float("nan")] * 12, [float("inf")] * 12])
+@pytest.mark.parametrize(
+    "vector", [[1.0, 0.5], [float("nan")] * 12, [float("inf")] * 12]
+)
 def test_invalid_query_vectors_are_rejected(service, general_user, vector):
     """Raise a clear error for malformed query embeddings instead of scoring them."""
     with patch.object(service.embedder, "embed", return_value=vector):
@@ -191,14 +206,22 @@ def test_cosine_similarity_validates_vectors():
 def test_cache_respects_retrieval_settings(general_user, settings):
     """Vary result count and text budget independently without reusing stale results."""
     documents = [
-        Document(str(i), "crop-science", str(i), f"Evidence {i} describes sensor calibration.", frozenset())
+        Document(
+            str(i),
+            "crop-science",
+            str(i),
+            f"Evidence {i} describes sensor calibration.",
+            frozenset(),
+        )
         for i in range(4)
     ]
     for order in (settings, settings[::-1]):
         service = PermissionAwareRetriever(documents)
         for top_k, budget in order * 2:
             results = service.search("evidence sensor", general_user, top_k, budget)
-            expected = PermissionAwareRetriever(documents).search("evidence sensor", general_user, top_k, budget)
+            expected = PermissionAwareRetriever(documents).search(
+                "evidence sensor", general_user, top_k, budget
+            )
             assert results == expected
             assert len(results) == (1 if budget == 10 else top_k)
             assert sum(len(r["text"]) for r in results) <= budget
@@ -221,15 +244,27 @@ def test_zero_limits_return_no_results(service, general_user, limit):
 def test_permission_filter_precedes_ranking(general_user):
     """Prevent high-scoring restricted documents from crowding out readable evidence."""
     documents = [
-        Document(str(i), "crop-science", "Secret", "sensor calibration", frozenset({"private"}))
+        Document(
+            str(i),
+            "crop-science",
+            "Secret",
+            "sensor calibration",
+            frozenset({"private"}),
+        )
         for i in range(5)
     ]
-    documents.append(Document("public", "crop-science", "Public", "sensor evidence", frozenset()))
+    documents.append(
+        Document("public", "crop-science", "Public", "sensor evidence", frozenset())
+    )
     service = PermissionAwareRetriever(documents)
-    assert document_ids(service.search("sensor calibration", general_user, top_k=1)) == {"public"}
+    assert document_ids(
+        service.search("sensor calibration", general_user, top_k=1)
+    ) == {"public"}
 
 
-def test_concurrent_searches_preserve_user_permissions(service, researcher, general_user):
+def test_concurrent_searches_preserve_user_permissions(
+    service, researcher, general_user
+):
     """Force simultaneous cache misses and verify each user's initial and cached results."""
     users = [researcher, general_user, UserContext("seeds-user", "seeds", frozenset())]
     barrier = Barrier(len(users))

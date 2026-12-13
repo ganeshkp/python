@@ -1,7 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from main import app, documents
+from SYNGENTA.interview_practice.FastAPI.main import app, documents
 
 client = TestClient(app)
 
@@ -11,7 +11,7 @@ def clear_data():
     documents.clear()
 
     # Resets document id between tests
-    import main
+    import SYNGENTA.interview_practice.FastAPI.main as main
 
     main.next_id = 1
 

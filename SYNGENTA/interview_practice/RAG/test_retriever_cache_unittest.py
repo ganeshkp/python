@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from unittest.mock import patch
 
-from SYNGENTA.SYNGENTA_coding_challenge_answer import (
+from SYNGENTA.interview_practice.RAG.SYNGENTA_coding_challenge_answer import (
     DOCUMENTS,
     Document,
     PermissionAwareRetriever,
@@ -31,14 +31,19 @@ class UserScopedCacheTests(unittest.TestCase):
                 results = {
                     user.user_id: service.search(self.query, user) for user in users
                 }
-                self.assertIsNot(results[researcher.user_id], results[general_user.user_id])
+                self.assertIsNot(
+                    results[researcher.user_id], results[general_user.user_id]
+                )
                 self.assertIn(
                     "RESTRICTED-01",
                     {r["citation"]["document_id"] for r in results[researcher.user_id]},
                 )
                 self.assertNotIn(
                     "RESTRICTED-01",
-                    {r["citation"]["document_id"] for r in results[general_user.user_id]},
+                    {
+                        r["citation"]["document_id"]
+                        for r in results[general_user.user_id]
+                    },
                 )
                 for user in users:
                     self.assertEqual(
@@ -111,19 +116,26 @@ class UserScopedCacheTests(unittest.TestCase):
 class RetrievalRegressionTests(unittest.TestCase):
     def setUp(self):
         self.service = PermissionAwareRetriever(DOCUMENTS)
-        self.user = UserContext("scientist-1", "crop-science", frozenset({"scientists"}))
+        self.user = UserContext(
+            "scientist-1", "crop-science", frozenset({"scientists"})
+        )
 
     def test_cache_isolated_between_tenants(self):
         """Keep tenant data separate even when user IDs and groups are identical."""
         for first_tenant in ("crop-science", "seeds"):
             with self.subTest(first_tenant=first_tenant):
                 service = PermissionAwareRetriever(DOCUMENTS)
-                tenants = [first_tenant, "seeds" if first_tenant == "crop-science" else "crop-science"]
+                tenants = [
+                    first_tenant,
+                    "seeds" if first_tenant == "crop-science" else "crop-science",
+                ]
                 for tenant in tenants * 2:
                     user = UserContext("shared-id", tenant, frozenset())
                     results = service.search("confidential greenhouse irrigation", user)
                     ids = {r["citation"]["document_id"] for r in results}
-                    allowed = {doc.document_id for doc in DOCUMENTS if doc.tenant_id == tenant}
+                    allowed = {
+                        doc.document_id for doc in DOCUMENTS if doc.tenant_id == tenant
+                    }
                     self.assertTrue(results)
                     self.assertLessEqual(ids, allowed)
                     if tenant == "seeds":
@@ -133,15 +145,25 @@ class RetrievalRegressionTests(unittest.TestCase):
         """Keep quotes identical to displayed passages and obey the total text budget."""
         for budget in (1, 75, 200):
             with self.subTest(budget=budget):
-                results = self.service.search("sensor calibration evidence", self.user, context_budget=budget)
+                results = self.service.search(
+                    "sensor calibration evidence", self.user, context_budget=budget
+                )
                 self.assertTrue(results)
                 self.assertEqual(sum(len(r["text"]) for r in results), budget)
-                originals = {chunk.chunk_id: chunk.text for chunk in self.service.chunks}
+                originals = {
+                    chunk.chunk_id: chunk.text for chunk in self.service.chunks
+                }
                 for result in results:
                     self.assertEqual(result["text"], result["citation"]["quoted_text"])
-                    self.assertTrue(originals[result["citation"]["chunk_id"]].startswith(result["text"]))
+                    self.assertTrue(
+                        originals[result["citation"]["chunk_id"]].startswith(
+                            result["text"]
+                        )
+                    )
                 self.assertEqual(
-                    self.service.search("sensor calibration evidence", self.user, context_budget=budget),
+                    self.service.search(
+                        "sensor calibration evidence", self.user, context_budget=budget
+                    ),
                     results,
                 )
 
@@ -149,7 +171,11 @@ class RetrievalRegressionTests(unittest.TestCase):
         """Return an empty list for tokenless queries without invoking the embedder."""
         for query in ("", "  \t\n", "!!!", " ... ?! "):
             with self.subTest(query=query):
-                with patch.object(self.service.embedder, "embed", side_effect=AssertionError("unexpected embedding")):
+                with patch.object(
+                    self.service.embedder,
+                    "embed",
+                    side_effect=AssertionError("unexpected embedding"),
+                ):
                     self.assertEqual(self.service.search(query, self.user), [])
 
     def test_bad_document_vectors_are_excluded(self):
@@ -161,8 +187,13 @@ class RetrievalRegressionTests(unittest.TestCase):
                 service.chunks[0].embedding = vector
                 results = service.search("greenhouse irrigation", self.user)
                 self.assertTrue(results)
-                self.assertNotIn(service.chunks[0].chunk_id, {r["citation"]["chunk_id"] for r in results})
-                self.assertNotIn("MALFORMED-01", {r["citation"]["document_id"] for r in results})
+                self.assertNotIn(
+                    service.chunks[0].chunk_id,
+                    {r["citation"]["chunk_id"] for r in results},
+                )
+                self.assertNotIn(
+                    "MALFORMED-01", {r["citation"]["document_id"] for r in results}
+                )
                 self.assertTrue(all(math.isfinite(r["score"]) for r in results))
 
     def test_invalid_query_vectors_are_rejected(self):
@@ -176,7 +207,9 @@ class RetrievalRegressionTests(unittest.TestCase):
     def test_zero_query_vector_returns_no_results(self):
         """Handle a zero query vector without dividing by zero or ranking arbitrary text."""
         with patch.object(self.service.embedder, "embed", return_value=[0.0] * 12):
-            self.assertEqual(self.service.search("sensor calibration evidence", self.user), [])
+            self.assertEqual(
+                self.service.search("sensor calibration evidence", self.user), []
+            )
 
     def test_cosine_similarity_validates_vectors(self):
         """Reject mismatched dimensions and handle zero and large vectors safely."""
@@ -188,7 +221,13 @@ class RetrievalRegressionTests(unittest.TestCase):
     def test_cache_respects_retrieval_settings(self):
         """Vary result count and text budget independently without reusing stale results."""
         documents = [
-            Document(str(i), "crop-science", str(i), f"Evidence {i} describes sensor calibration.", frozenset())
+            Document(
+                str(i),
+                "crop-science",
+                str(i),
+                f"Evidence {i} describes sensor calibration.",
+                frozenset(),
+            )
             for i in range(4)
         ]
         for settings in (((1, 500), (4, 500)), ((4, 10), (4, 500))):
@@ -196,11 +235,17 @@ class RetrievalRegressionTests(unittest.TestCase):
                 with self.subTest(order=order):
                     service = PermissionAwareRetriever(documents)
                     for top_k, budget in order * 2:
-                        results = service.search("evidence sensor", self.user, top_k, budget)
-                        expected = PermissionAwareRetriever(documents).search("evidence sensor", self.user, top_k, budget)
+                        results = service.search(
+                            "evidence sensor", self.user, top_k, budget
+                        )
+                        expected = PermissionAwareRetriever(documents).search(
+                            "evidence sensor", self.user, top_k, budget
+                        )
                         self.assertEqual(results, expected)
                         self.assertEqual(len(results), 1 if budget == 10 else top_k)
-                        self.assertLessEqual(sum(len(r["text"]) for r in results), budget)
+                        self.assertLessEqual(
+                            sum(len(r["text"]) for r in results), budget
+                        )
 
     def test_invalid_limits_are_rejected(self):
         """Reject negative or noninteger limits before slicing or caching results."""
@@ -208,29 +253,45 @@ class RetrievalRegressionTests(unittest.TestCase):
             for value in (-1, 1.5, True):
                 with self.subTest(limit=limit, value=value):
                     with self.assertRaisesRegex(ValueError, limit):
-                        self.service.search("sensor evidence", self.user, **{limit: value})
+                        self.service.search(
+                            "sensor evidence", self.user, **{limit: value}
+                        )
 
     def test_zero_limits_return_no_results(self):
         """Treat a zero result count or context budget as an empty request."""
         for limit in ("top_k", "context_budget"):
             with self.subTest(limit=limit):
-                self.assertEqual(self.service.search("sensor evidence", self.user, **{limit: 0}), [])
+                self.assertEqual(
+                    self.service.search("sensor evidence", self.user, **{limit: 0}), []
+                )
 
     def test_permission_filter_precedes_ranking(self):
         """Prevent high-scoring restricted documents from crowding out readable evidence."""
         documents = [
-            Document(str(i), "crop-science", "Secret", "sensor calibration", frozenset({"private"}))
+            Document(
+                str(i),
+                "crop-science",
+                "Secret",
+                "sensor calibration",
+                frozenset({"private"}),
+            )
             for i in range(5)
         ]
-        documents.append(Document("public", "crop-science", "Public", "sensor evidence", frozenset()))
-        results = PermissionAwareRetriever(documents).search("sensor calibration", self.user, top_k=1)
+        documents.append(
+            Document("public", "crop-science", "Public", "sensor evidence", frozenset())
+        )
+        results = PermissionAwareRetriever(documents).search(
+            "sensor calibration", self.user, top_k=1
+        )
         self.assertEqual({r["citation"]["document_id"] for r in results}, {"public"})
 
     def test_concurrent_searches_preserve_user_permissions(self):
         """Force simultaneous cache misses and verify each user's initial and cached results."""
         query = "ZX-41 formulation ratios"
         users = [
-            UserContext("researcher-1", "crop-science", frozenset({"formulation-research"})),
+            UserContext(
+                "researcher-1", "crop-science", frozenset({"formulation-research"})
+            ),
             self.user,
             UserContext("seeds-user", "seeds", frozenset()),
         ]
@@ -241,18 +302,28 @@ class RetrievalRegressionTests(unittest.TestCase):
             barrier.wait(timeout=5)
             return original_embed(text)
 
-        with patch.object(self.service.embedder, "embed", side_effect=synchronized_embed):
+        with patch.object(
+            self.service.embedder, "embed", side_effect=synchronized_embed
+        ):
             with ThreadPoolExecutor(max_workers=len(users)) as pool:
-                futures = [pool.submit(self.service.search, query, user) for user in users]
+                futures = [
+                    pool.submit(self.service.search, query, user) for user in users
+                ]
                 results = [future.result(timeout=10) for future in futures]
 
         for user, result in zip(users, results):
             expected = PermissionAwareRetriever(DOCUMENTS).search(query, user)
             self.assertEqual(result, expected)
             self.assertEqual(self.service.search(query, user), expected)
-        self.assertIn("RESTRICTED-01", {r["citation"]["document_id"] for r in results[0]})
-        self.assertNotIn("RESTRICTED-01", {r["citation"]["document_id"] for r in results[1]})
-        self.assertEqual({r["citation"]["document_id"] for r in results[2]}, {"OTHER-TENANT-01"})
+        self.assertIn(
+            "RESTRICTED-01", {r["citation"]["document_id"] for r in results[0]}
+        )
+        self.assertNotIn(
+            "RESTRICTED-01", {r["citation"]["document_id"] for r in results[1]}
+        )
+        self.assertEqual(
+            {r["citation"]["document_id"] for r in results[2]}, {"OTHER-TENANT-01"}
+        )
 
 
 if __name__ == "__main__":

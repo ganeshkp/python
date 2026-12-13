@@ -1,3 +1,5 @@
+import copy
+
 import pytest
 
 from SYNGENTA.SYNGENTA_coding_challenge_answer import (
@@ -79,3 +81,30 @@ def test_users_with_same_groups_receive_separate_results(service, general_user):
     first_results[0]["citation"]["title"] = "changed by first user"
     repeated_results = service.search(QUERY, second_user)
     assert repeated_results[0]["citation"]["title"] == original_title
+
+
+@pytest.mark.parametrize("cache_hit", [False, True], ids=["cache-miss", "cache-hit"])
+@pytest.mark.parametrize("mutation", ["text", "citation", "clear", "append"])
+def test_caller_mutations_do_not_change_cached_results(
+    service, general_user, cache_hit, mutation
+):
+    query = "sensor calibration evidence"
+    if cache_hit:
+        service.search(query, general_user)
+
+    results = service.search(query, general_user)
+    assert results
+    expected = copy.deepcopy(results)
+
+    if mutation == "text":
+        results[0]["text"] = "tampered by caller"
+    elif mutation == "citation":
+        results[0]["citation"]["quoted_text"] = "tampered citation"
+    elif mutation == "clear":
+        results.clear()
+    else:
+        results.append({"text": "injected passage"})
+
+    repeated_results = service.search(query, general_user)
+    assert repeated_results == expected
+    assert repeated_results is not results

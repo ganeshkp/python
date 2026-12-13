@@ -160,7 +160,8 @@ class PermissionAwareRetriever:
         cache_key = (normalised_query, user)
         cached = self._cache.get(cache_key)
         if cached is not None:
-            return cached
+            # Callers own their results, including nested citation dictionaries.
+            return copy.deepcopy(cached)
 
         query_tokens = set(tokenize(normalised_query))
         query_embedding = self.embedder.embed(normalised_query)
@@ -223,7 +224,8 @@ class PermissionAwareRetriever:
         # Simulate expensive result construction and make concurrent cache misses visible.
         time.sleep(0.001)
         with self._cache_lock:
-            self._cache[cache_key] = results
+            # Keep a private snapshot separate from the returned results.
+            self._cache[cache_key] = copy.deepcopy(results)
         return results
 
 

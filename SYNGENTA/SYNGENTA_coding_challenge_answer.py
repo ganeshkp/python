@@ -33,10 +33,10 @@ Constraints
   implementation is secure or correct.
 
 Run:
-    python ai_python_engineer_interview.py
+    python SYNGENTA/SYNGENTA_coding_challenge_answer.py
 
 Optional test command after adding unittest tests:
-    python -m unittest ai_python_engineer_interview.py -v
+    python -m unittest SYNGENTA.test_retriever_cache_unittest -v
 """
 
 from __future__ import annotations
@@ -46,7 +46,6 @@ import hashlib
 import math
 import re
 import threading
-import time
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -82,12 +81,14 @@ class DeterministicEmbedder:
     """A deterministic stand-in for an external embedding service."""
 
     def __init__(self, dimensions: int = 12, version: str = "toy-embedding-v1") -> None:
+        if type(dimensions) is not int or dimensions <= 0:
+            raise ValueError("dimensions must be a positive integer")
         self.dimensions = dimensions
         self.version = version
 
     def embed(self, text: str) -> list[float]:
         # A special input simulates an upstream model returning a malformed vector.
-        if "[SHORT_VECTOR]" in text:
+        if "[short_vector]" in text.lower():
             return [1.0, 0.5]
 
         vector = [0.0] * self.dimensions
@@ -103,12 +104,37 @@ def tokenize(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", text.lower())
 
 
+def validate_embedding(vector: list[float], dimensions: int) -> None:
+    """Reject empty, mismatched, nonnumeric, or nonfinite embeddings."""
+    if not vector or len(vector) != dimensions:
+        raise ValueError("embedding dimensions do not match")
+    if any(
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        for value in vector
+    ):
+        raise ValueError("embedding values must be finite numbers")
+
+
 def cosine_similarity(left: list[float], right: list[float]) -> float:
-    # zip() silently ignores any dimensions that are missing from one vector.
-    dot_product = sum(a * b for a, b in zip(left, right))
-    left_norm = math.sqrt(sum(value * value for value in left))
-    right_norm = math.sqrt(sum(value * value for value in right))
-    return dot_product / (left_norm * right_norm)
+    """Compare valid vectors; zero vectors have no semantic similarity."""
+    validate_embedding(left, len(right))
+    validate_embedding(right, len(left))
+    left_scale = max(abs(value) for value in left)
+    right_scale = max(abs(value) for value in right)
+    if left_scale == 0 or right_scale == 0:
+        return 0.0
+    # Scale before normalization to avoid overflowing on large finite values.
+    left_unit = [value / left_scale for value in left]
+    right_unit = [value / right_scale for value in right]
+    left_norm = math.hypot(*left_unit)
+    right_norm = math.hypot(*right_unit)
+    score = sum(
+        (a / left_norm) * (b / right_norm)
+        for a, b in zip(left_unit, right_unit)
+    )
+    return max(-1.0, min(1.0, score))
 
 
 def split_document(document: Document, embedder: DeterministicEmbedder) -> list[Chunk]:
@@ -141,7 +167,9 @@ class PermissionAwareRetriever:
             for document in documents
             for chunk in split_document(document, self.embedder)
         ]
-        self._cache: dict[tuple[str, UserContext], list[dict[str, object]]] = {}
+        self._cache: dict[
+            tuple[str, UserContext, int, int], list[dict[str, object]]
+        ] = {}
         self._cache_lock = threading.Lock()
 
     def search(
@@ -151,47 +179,57 @@ class PermissionAwareRetriever:
         top_k: int = 4,
         context_budget: int = 380,
     ) -> list[dict[str, object]]:
-        """Return mutable ranked passages for use as RAG context."""
+        """Return independent passages; reject invalid limits/query vectors.
+
+        Empty, punctuation-only, and zero-vector queries return no results.
+        Invalid document vectors are excluded, leaving valid evidence available.
+        """
+        for name, value in (("top_k", top_k), ("context_budget", context_budget)):
+            if type(value) is not int or value < 0:
+                raise ValueError(f"{name} must be a nonnegative integer")
         normalised_query = " ".join(query.lower().split())
-        if not normalised_query:
+        query_tokens = set(tokenize(normalised_query))
+        if not query_tokens or top_k == 0 or context_budget == 0:
             return []
 
-        # Scope cached results to the user, tenant, and current permission groups.
-        cache_key = (normalised_query, user)
-        cached = self._cache.get(cache_key)
+        # All request inputs that affect results belong in the cache key.
+        cache_key = (normalised_query, user, top_k, context_budget)
+        with self._cache_lock:
+            cached = self._cache.get(cache_key)
         if cached is not None:
             # Callers own their results, including nested citation dictionaries.
             return copy.deepcopy(cached)
 
-        query_tokens = set(tokenize(normalised_query))
         query_embedding = self.embedder.embed(normalised_query)
+        validate_embedding(query_embedding, self.embedder.dimensions)
+        if not any(query_embedding):
+            return []
         ranked: list[tuple[float, Chunk]] = []
 
         for chunk in self.chunks:
+            # Unreadable passages must not compete with accessible evidence.
+            if chunk.tenant_id != user.tenant_id or (
+                chunk.allowed_groups and not chunk.allowed_groups.intersection(user.groups)
+            ):
+                continue
+            try:
+                validate_embedding(chunk.embedding, self.embedder.dimensions)
+            except ValueError:
+                continue
+            if not any(chunk.embedding):
+                continue
             lexical_overlap = len(query_tokens.intersection(tokenize(chunk.text)))
             semantic_score = cosine_similarity(query_embedding, chunk.embedding)
             score = semantic_score + (0.15 * lexical_overlap)
             ranked.append((score, chunk))
 
-        # Restricting first would be slower, so rank and trim before checking access.
         ranked.sort(key=lambda candidate: candidate[0], reverse=True)
-        candidates = ranked[: top_k * 2]
-
-        authorised = [
-            (score, chunk)
-            for score, chunk in candidates
-            if chunk.tenant_id == user.tenant_id
-            and (
-                not chunk.allowed_groups
-                or chunk.allowed_groups.intersection(user.groups)
-            )
-        ]
 
         results: list[dict[str, object]] = []
         used_characters = 0
         seen_text: set[str] = set()
 
-        for score, chunk in authorised:
+        for score, chunk in ranked:
             if len(results) >= top_k:
                 break
 
@@ -216,13 +254,11 @@ class PermissionAwareRetriever:
                         "document_id": chunk.document_id,
                         "chunk_id": chunk.chunk_id,
                         "title": chunk.title,
-                        "quoted_text": chunk.text,
+                        "quoted_text": selected_text,
                     },
                 }
             )
 
-        # Simulate expensive result construction and make concurrent cache misses visible.
-        time.sleep(0.001)
         with self._cache_lock:
             # Keep a private snapshot separate from the returned results.
             self._cache[cache_key] = copy.deepcopy(results)
@@ -303,7 +339,7 @@ def existing_checks() -> None:
 
 
 def demonstrate_suspicious_behaviour() -> None:
-    print("\nSuspicious behaviour to investigate:")
+    print("\nRegression demonstrations:")
 
     researcher = UserContext(
         "researcher-1",
@@ -355,7 +391,10 @@ def demonstrate_suspicious_behaviour() -> None:
     mutable_results = service.search("sensor calibration evidence", general_user)
     mutable_results[0]["text"] = "tampered by caller"
     repeated_results = service.search("sensor calibration evidence", general_user)
-    print("3. Caller changed cached result:", repeated_results[0]["text"])
+    print(
+        "3. Caller changed cached result:",
+        repeated_results[0]["text"] == "tampered by caller",
+    )
 
     service = PermissionAwareRetriever(DOCUMENTS)
     limited = service.search(
@@ -376,18 +415,14 @@ def demonstrate_suspicious_behaviour() -> None:
     )
 
     service = PermissionAwareRetriever(DOCUMENTS)
-    try:
-        service.search("!!!", general_user)
-        print("5. Punctuation-only query unexpectedly succeeded")
-    except Exception as exc:  # noqa: BLE001 - deliberately broad in flawed code
-        print("5. Punctuation-only query crashed with:", type(exc).__name__)
+    print("5. Punctuation-only query returns:", service.search("!!!", general_user))
 
     service = PermissionAwareRetriever(DOCUMENTS)
-    try:
-        service.search("legacy migration", general_user)
-        print("6. Mismatched embedding dimensions were silently accepted")
-    except Exception as exc:  # noqa: BLE001 - deliberately broad in flawed code
-        print("6. Malformed embedding crashed with:", type(exc).__name__)
+    valid_results = service.search("legacy migration", general_user)
+    print(
+        "6. Malformed embedding included in results:",
+        any(result["citation"]["document_id"] == "MALFORMED-01" for result in valid_results),
+    )
 
     service = PermissionAwareRetriever(DOCUMENTS)
     first = service.search(
@@ -402,9 +437,13 @@ def demonstrate_suspicious_behaviour() -> None:
         top_k=4,
         context_budget=500,
     )
+    expected = PermissionAwareRetriever(DOCUMENTS).search(
+        "greenhouse irrigation evidence", general_user, top_k=4, context_budget=500
+    )
     print(
         "7. Retrieval settings ignored by cache:",
-        f"requested 4 results but received {len(second)};",
+        second != expected,
+        f"returned {len(second)} passages (top_k is an upper limit);",
         "same_object=",
         first is second,
     )
@@ -433,6 +472,8 @@ def demonstrate_suspicious_behaviour() -> None:
     }
     print(
         "8. Concurrent cache winner controls later users:",
+        "RESTRICTED-01" in cached_ids,
+        "general_user_received=",
         sorted(cached_ids),
         "initial_result_sets=",
         len(outcomes),

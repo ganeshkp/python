@@ -1,6 +1,6 @@
 import unittest
 
-from SYNGENTA.interview_practice.ml_evaluation.challenge_answer import (
+from SYNGENTA.int_prep.ml_evaluation.challenge_answer import (
     binary_metrics,
     evaluate,
 )

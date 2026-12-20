@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from SYNGENTA.interview_practice.structured_output.challenge_answer import (
+from SYNGENTA.int_prep.structured_output.challenge_answer import (
     parse_extraction,
 )
 

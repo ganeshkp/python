@@ -1,6 +1,6 @@
 import pytest
 
-from SYNGENTA.interview_practice.tool_agent.challenge_answer import Agent, User
+from SYNGENTA.int_prep.tool_agent.challenge_answer import Agent, User
 
 
 def call(name="read_ticket", ticket="A", identifier="c1", **extra):

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from SYNGENTA.interview_practice.RAG.SYNGENTA_coding_challenge_answer import (
+from SYNGENTA.int_prep.RAG.SYNGENTA_coding_challenge_answer import (
     DOCUMENTS,
     Document,
     PermissionAwareRetriever,

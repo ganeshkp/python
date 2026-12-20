@@ -1,18 +1,16 @@
 import asyncio
+import unittest
 
-import pytest
-
-from SYNGENTA.interview_practice.async_inference.challenge_answer import (
+from SYNGENTA.int_prep.async_inference.challenge_answer import (
     InferenceClient,
     PermanentError,
     TransientError,
 )
 
 
-def test_input_order():
-    """Return input order even when the second model request completes first."""
-
-    async def scenario():
+class InferenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_input_order(self):
+        """Return input order even when the second model request completes first."""
         fast_finished = asyncio.Event()
 
         async def provider(prompt, model):
@@ -23,15 +21,10 @@ def test_input_order():
             return {"text": prompt, "model": model}
 
         result = await InferenceClient(provider).generate(["slow", "fast"], "m")
-        assert [r["text"] for r in result] == ["slow", "fast"]
+        self.assertEqual([r["text"] for r in result], ["slow", "fast"])
 
-    asyncio.run(scenario())
-
-
-def test_concurrency_limit():
-    """Bound active provider calls, including calls from a larger batch."""
-
-    async def scenario():
+    async def test_concurrency_limit(self):
+        """Bound active provider calls, including calls from a larger batch."""
         active = peak = 0
 
         async def provider(prompt, model):
@@ -45,37 +38,27 @@ def test_concurrency_limit():
                 active -= 1
 
         await InferenceClient(provider, concurrency=1).generate(["a", "b", "c"], "m")
-        assert peak == 1
-        assert active == 0
+        self.assertEqual(peak, 1)
+        self.assertEqual(active, 0)
 
-    asyncio.run(scenario())
+    async def test_retry_policy(self):
+        """Retry transient errors only, with an exact bound on provider attempts."""
+        for error, expected_calls in ((TransientError, 3), (PermanentError, 1)):
+            calls = 0
 
+            async def provider(prompt, model):
+                nonlocal calls
+                calls += 1
+                raise error("simulated failure")
 
-@pytest.mark.parametrize(
-    "error,expected_calls", [(TransientError, 3), (PermanentError, 1)]
-)
-def test_retry_policy(error, expected_calls):
-    """Retry transient errors only, with an exact bound on provider attempts."""
+            with self.subTest(error=error), self.assertRaises(error):
+                await InferenceClient(provider, retries=2, backoff=0).generate(
+                    ["a"], "m"
+                )
+            self.assertEqual(calls, expected_calls)
 
-    async def scenario():
-        calls = 0
-
-        async def provider(prompt, model):
-            nonlocal calls
-            calls += 1
-            raise error("simulated failure")
-
-        with pytest.raises(error):
-            await InferenceClient(provider, retries=2, backoff=0).generate(["a"], "m")
-        assert calls == expected_calls
-
-    asyncio.run(scenario())
-
-
-def test_transient_recovery_and_cache():
-    """Recover from a transient failure and isolate model-specific cached copies."""
-
-    async def scenario():
+    async def test_transient_recovery_and_cache(self):
+        """Recover from a transient failure and isolate model-specific cached copies."""
         calls = 0
 
         async def provider(prompt, model):
@@ -88,18 +71,13 @@ def test_transient_recovery_and_cache():
         client = InferenceClient(provider, backoff=0)
         result = await client.generate(["a"], "m1")
         result[0]["usage"]["tokens"] = 999
-        assert (await client.generate(["a"], "m1"))[0]["usage"]["tokens"] == 1
-        assert calls == 2
-        assert (await client.generate(["a"], "m2"))[0]["model"] == "m2"
-        assert calls == 3
+        self.assertEqual((await client.generate(["a"], "m1"))[0]["usage"]["tokens"], 1)
+        self.assertEqual(calls, 2)
+        self.assertEqual((await client.generate(["a"], "m2"))[0]["model"], "m2")
+        self.assertEqual(calls, 3)
 
-    asyncio.run(scenario())
-
-
-def test_failure_settles_siblings():
-    """A failed batch cancels and awaits another provider call before raising."""
-
-    async def scenario():
+    async def test_failure_settles_siblings(self):
+        """A failed batch cancels and awaits another provider call before raising."""
         started, stopped = asyncio.Event(), asyncio.Event()
 
         async def provider(prompt, model):
@@ -112,17 +90,12 @@ def test_failure_settles_siblings():
             finally:
                 stopped.set()
 
-        with pytest.raises(PermanentError):
+        with self.assertRaises(PermanentError):
             await InferenceClient(provider).generate(["wait", "fail"], "m")
-        assert stopped.is_set()
+        self.assertTrue(stopped.is_set())
 
-    asyncio.run(scenario())
-
-
-def test_caller_cancellation():
-    """Propagate cancellation and await provider cleanup rather than retrying."""
-
-    async def scenario():
+    async def test_caller_cancellation(self):
+        """Propagate cancellation and await provider cleanup rather than retrying."""
         started, stopped = asyncio.Event(), asyncio.Event()
 
         async def provider(prompt, model):
@@ -135,17 +108,12 @@ def test_caller_cancellation():
         task = asyncio.create_task(InferenceClient(provider).generate(["a"], "m"))
         await asyncio.wait_for(started.wait(), 1)
         task.cancel()
-        with pytest.raises(asyncio.CancelledError):
+        with self.assertRaises(asyncio.CancelledError):
             await task
-        assert stopped.is_set()
+        self.assertTrue(stopped.is_set())
 
-    asyncio.run(scenario())
-
-
-def test_attempt_timeout_cleans_up():
-    """A hung provider is cancelled and settled when the attempt times out."""
-
-    async def scenario():
+    async def test_attempt_timeout_cleans_up(self):
+        """A hung provider is cancelled and settled when the attempt times out."""
         stopped = asyncio.Event()
 
         async def provider(prompt, model):
@@ -154,19 +122,14 @@ def test_attempt_timeout_cleans_up():
             finally:
                 stopped.set()
 
-        with pytest.raises(TimeoutError):
+        with self.assertRaises(TimeoutError):
             await InferenceClient(provider, retries=0, attempt_timeout=0.01).generate(
                 ["a"], "m"
             )
-        assert stopped.is_set()
+        self.assertTrue(stopped.is_set())
 
-    asyncio.run(scenario())
-
-
-def test_total_timeout_includes_queueing():
-    """The total deadline expires even while an item waits for a semaphore."""
-
-    async def scenario():
+    async def test_total_timeout_includes_queueing(self):
+        """The total deadline expires even while an item waits for a semaphore."""
         calls = 0
 
         async def provider(prompt, model):
@@ -176,8 +139,10 @@ def test_total_timeout_includes_queueing():
 
         client = InferenceClient(provider, concurrency=1, total_timeout=0.01)
         async with client.semaphore:
-            with pytest.raises(TimeoutError):
+            with self.assertRaises(TimeoutError):
                 await client.generate(["queued"], "m")
-        assert calls == 0
+        self.assertEqual(calls, 0)
 
-    asyncio.run(scenario())
+
+if __name__ == "__main__":
+    unittest.main()

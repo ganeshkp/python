@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from unittest.mock import patch
 
-from SYNGENTA.interview_practice.RAG.SYNGENTA_coding_challenge_answer import (
+from SYNGENTA.int_prep.RAG.SYNGENTA_coding_challenge_answer import (
     DOCUMENTS,
     Document,
     PermissionAwareRetriever,

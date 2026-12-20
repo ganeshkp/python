@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from SYNGENTA.interview_practice.streaming.challenge_answer import StreamAssembler
+from SYNGENTA.int_prep.streaming.challenge_answer import StreamAssembler
 
 
 def frame(seq, text=None):
